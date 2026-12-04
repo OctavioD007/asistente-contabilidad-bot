@@ -73,6 +73,15 @@ Reglas:
 - "estado": debe ser uno de estos valores exactos: "Pagado", "Por pagar" o "Préstamo". Si el comprobante menciona préstamo, prestado o fiado como préstamo, usa "Préstamo"; si indica que queda pendiente/por cobrar/por pagar, usa "Por pagar"; si ya está pagado o cubierto, usa "Pagado".
 - "ingresado_en_caja": debe ser "Sí" o "No". Si es un pago ya cubierto ("Pagado") y se entiende que ya entró o está en caja, usa "Sí"; si es "Préstamo", "Por pagar" o aún no ingresa a caja, usa "No".
 - "ticket": folio, número de ticket, ID o referencia visible en el comprobante. Si no tiene ID visible, usa null.
+
+Lectura cuidadosa de dígitos (aplica a montos, fechas y folios/IDs):
+- Ten especial cuidado al distinguir entre 4, 5 y 9. Fíjate en estos rasgos:
+  * 9: tiene un lazo o cierre superior (el círculo arriba se cierra) y un palo que baja a la derecha.
+  * 5: tiene un trazo horizontal superior y luego una panza abierta abajo; no hay lazo cerrado arriba.
+  * 4: tiene un vértice o ángulo abierto arriba (a veces con el trazo superior sin cerrar) y un trazo horizontal que cruza la vertical; no forma un lazo redondo.
+- Revisa cada uno de esos dígitos en la imagen completa y en el acercamiento antes de decidir.
+- Si un dígito es dudoso, no adivines a la ligera: evalúalo con el contexto de la foto. Por ejemplo, el formato de la fecha (día entre 01 y 31, mes entre 01 y 12, año plausible y cercano al actual), que el monto sea consistente con el total, los precios o importes que aparecen en el ticket, y que el folio siga el patrón o la longitud de otros números del mismo comprobante.
+- Elige la lectura más coherente con ese contexto; si aun así no se puede determinar con razonable certeza, usa null en ese campo en lugar de inventar el dato.
 """
 
 LOCK_EXCEL = threading.Lock()
