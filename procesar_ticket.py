@@ -1,8 +1,9 @@
 import json
 import os
+import shutil
+import threading
 from datetime import datetime
 from pathlib import Path
-import threading
 
 from dotenv import load_dotenv
 from google import genai
@@ -12,6 +13,7 @@ from PIL import Image, ImageEnhance
 
 # 1. Rutas y configuración portable (funciona en local y en la nube)
 CARPETA_PROYECTO = Path(__file__).resolve().parent
+ARCHIVO_BASE_EXCEL = CARPETA_PROYECTO / "Contabilidad.xlsx"
 load_dotenv(CARPETA_PROYECTO / ".env")
 
 
@@ -25,17 +27,28 @@ def obtener_api_key(api_key: str | None = None) -> str:
     return clave
 
 
-def obtener_ruta_excel(ruta_excel: str | Path | None = None) -> Path:
-    """Resuelve la ruta de Contabilidad.xlsx usando RUTA_CONTABILIDAD o la carpeta del proyecto."""
+def preparar_ruta_excel(ruta_excel: str | Path | None = None) -> Path:
+    """Resuelve la ruta de Excel y copia la plantilla base si aún no existe."""
     if ruta_excel is not None:
-        return Path(ruta_excel)
+        ruta_destino = Path(ruta_excel)
+    else:
+        ruta_env = (os.getenv("RUTA_CONTABILIDAD") or "").strip()
+        # Cambia la extensión a .xlsm si tu archivo tiene macros
+        ruta_destino = Path(ruta_env) if ruta_env else ARCHIVO_BASE_EXCEL
 
-    ruta_env = (os.getenv("RUTA_CONTABILIDAD") or "").strip()
-    if ruta_env:
-        return Path(ruta_env)
+    ruta_destino.parent.mkdir(parents=True, exist_ok=True)
 
-    # Cambia la extensión a .xlsm si tu archivo tiene macros
-    return CARPETA_PROYECTO / "Contabilidad.xlsx"
+    # Si el volumen o carpeta destino aún no tiene el archivo, copia la base del repo
+    if not ruta_destino.exists() and ruta_destino.resolve() != ARCHIVO_BASE_EXCEL.resolve():
+        if ARCHIVO_BASE_EXCEL.exists():
+            shutil.copy2(ARCHIVO_BASE_EXCEL, ruta_destino)
+
+    return ruta_destino
+
+
+def obtener_ruta_excel(ruta_excel: str | Path | None = None) -> Path:
+    """Devuelve la ruta de Contabilidad.xlsx asegurando que exista si hay plantilla base."""
+    return preparar_ruta_excel(ruta_excel)
 
 
 CARPETA_PRUEBAS = Path(
@@ -113,13 +126,13 @@ def guardar_en_excel(
     nombre_hoja: str = "Movimientos",
 ) -> int:
     """Agrega una fila en columnas B:H de Movimientos y expande la tabla si aplica."""
-    ruta_xlsx = obtener_ruta_excel(ruta_excel)
-    if not ruta_xlsx.exists():
-        raise FileNotFoundError(f"No se encontró el archivo Excel en: {ruta_xlsx}")
-
     fecha_excel = parsear_fecha_excel(datos.get("fecha"))
 
     with LOCK_EXCEL:
+        ruta_xlsx = preparar_ruta_excel(ruta_excel)
+        if not ruta_xlsx.exists():
+            raise FileNotFoundError(f"No se encontró el archivo Excel en: {ruta_xlsx}")
+
         wb = openpyxl.load_workbook(ruta_xlsx)
         if nombre_hoja not in wb.sheetnames:
             raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
@@ -187,7 +200,3 @@ if __name__ == "__main__":
         )
 
     resultado = procesar_ticket(RUTA_IMAGEN_PRUEBA, ruta_excel=ruta_excel_actual)
-    print("Datos extraídos:", resultado["datos"])
-    print(
-        f"Fila {resultado['fila']} guardada en 'Movimientos' de {ruta_excel_actual.name}"
-    )
