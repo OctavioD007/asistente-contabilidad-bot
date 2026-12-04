@@ -18,6 +18,10 @@ ruta_temp_env = (os.getenv("CARPETA_TEMP") or "").strip()
 CARPETA_TEMP = Path(ruta_temp_env) if ruta_temp_env else (CARPETA_PROYECTO / "tickets_temp")
 CARPETA_TEMP.mkdir(parents=True, exist_ok=True)
 
+ADMIN_ID = 8958378726
+RUTA_EXCEL_ENV = (os.getenv("RUTA_CONTABILIDAD") or "").strip()
+RUTA_EXCEL = Path(RUTA_EXCEL_ENV) if RUTA_EXCEL_ENV else Path("/data/Contabilidad.xlsx")
+
 
 def obtener_telegram_token() -> str:
     """Obtiene TELEGRAM_BOT_TOKEN desde el entorno o el archivo .env local."""
@@ -39,9 +43,35 @@ LOCK_PROCESO = threading.Lock()
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
     await update.message.reply_text(
         "¡Listo! Mándame la foto de un ticket o comprobante y lo registro en Contabilidad.xlsx."
     )
+
+
+async def descargar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Envía el archivo Contabilidad.xlsx al usuario autorizado."""
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        return
+    if not update.message:
+        return
+
+    ruta_objetivo = RUTA_EXCEL
+    if not ruta_objetivo.exists():
+        respaldo_local = CARPETA_PROYECTO / "Contabilidad.xlsx"
+        if respaldo_local.exists():
+            ruta_objetivo = respaldo_local
+        else:
+            await update.message.reply_text(f"No encontré el archivo en {ruta_objetivo}.")
+            return
+
+    try:
+        with open(ruta_objetivo, "rb") as f:
+            await update.message.reply_document(document=f, filename="Contabilidad.xlsx")
+    except Exception as e:
+        logging.exception("Error al enviar Contabilidad.xlsx por Telegram")
+        await update.message.reply_text(f"❌ Error al enviar el archivo:\n{e}")
 
 
 async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -92,6 +122,7 @@ def main() -> None:
     telegram_token = obtener_telegram_token()
     app = ApplicationBuilder().token(telegram_token).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("excel", descargar_excel))
     app.add_handler(MessageHandler(filters.PHOTO, manejar_foto))
 
     print("Bot de Telegram corriendo. Envía una foto de ticket al bot...")
