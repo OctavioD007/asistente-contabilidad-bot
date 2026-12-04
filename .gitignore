@@ -1,0 +1,4 @@
+.env
+tickets_temp/
+__pycache__/
+*.pyc

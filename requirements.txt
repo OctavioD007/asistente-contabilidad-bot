@@ -1,0 +1,5 @@
+python-telegram-bot
+openpyxl
+google-genai
+Pillow
+python-dotenv
