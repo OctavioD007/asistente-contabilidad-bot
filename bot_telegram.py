@@ -5,11 +5,20 @@ from pathlib import Path
 import threading
 
 from dotenv import load_dotenv
-from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
 from procesar_ticket import (
     actualizar_ticket_por_texto,
+    buscar_ticket,
+    eliminar_ticket,
     establecer_ruta_activa,
     obtener_ruta_activa,
     procesar_ticket,
@@ -143,6 +152,17 @@ async def manejar_texto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not update.message or not update.message.text:
         return
 
+    # Segundo paso de /eliminar_ticket sin ID: el siguiente texto del admin es el ID
+    if context.user_data.get("esperando_id_eliminar"):
+        if update.effective_user and update.effective_user.id == ADMIN_ID:
+            context.user_data.pop("esperando_id_eliminar", None)
+            if update.message.text.strip().lower() in ("cancelar", "cancel"):
+                await update.message.reply_text("Cancelado. No se eliminó nada.")
+                return
+            await _pedir_confirmacion_eliminar(update, update.message.text.strip())
+            return
+        context.user_data.pop("esperando_id_eliminar", None)
+
     try:
         with LOCK_PROCESO:
             r = await asyncio.to_thread(
@@ -222,12 +242,91 @@ async def cmd_reiniciar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
 
 
+async def _pedir_confirmacion_eliminar(update: Update, ticket_id: str) -> None:
+    ticket_id = ticket_id.strip().upper()
+    if not ticket_id or len(ticket_id) > 40 or " " in ticket_id:
+        await update.message.reply_text("Ese no parece un Ticket ID válido. Usa /eliminar_ticket otra vez.")
+        return
+    try:
+        with LOCK_PROCESO:
+            fila = await asyncio.to_thread(buscar_ticket, ticket_id, obtener_ruta_activa())
+    except Exception as e:
+        logging.exception("Error al buscar ticket para eliminar")
+        await update.message.reply_text(f"❌ No pude buscar el ticket:\n{e}")
+        return
+    if fila is None:
+        await update.message.reply_text(f"No encontré el ticket {ticket_id} en Movimientos. No se eliminó nada.")
+        return
+    teclado = InlineKeyboardMarkup(
+        [[
+            InlineKeyboardButton("🗑️ Eliminar", callback_data=f"elim:ok:{fila['ticket']}"[:64]),
+            InlineKeyboardButton("Cancelar", callback_data="elim:no"),
+        ]]
+    )
+    await update.message.reply_text(
+        f"¿Eliminar este ticket (fila {fila['fila']})?\n"
+        f"• Ticket: {fila['ticket']}\n"
+        f"• Fecha: {fila['fecha']}\n"
+        f"• Tipo: {fila['tipo']}\n"
+        f"• Monto: {fila['monto']}\n"
+        f"• Descripción: {fila['descripcion']}\n\n"
+        "Esta acción no se puede deshacer.",
+        reply_markup=teclado,
+    )
+
+
+async def cmd_eliminar_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/eliminar_ticket [ID] -> busca el ticket y pide confirmación (solo admin)."""
+    if not _es_admin(update):
+        return
+    if context.args:
+        context.user_data.pop("esperando_id_eliminar", None)
+        await _pedir_confirmacion_eliminar(update, context.args[0])
+        return
+    context.user_data["esperando_id_eliminar"] = True
+    await update.message.reply_text(
+        "¿Qué ticket quieres eliminar? Mándame el número o ID (ej. TCK-001), o escribe 'cancelar'."
+    )
+
+
+async def callback_eliminar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query:
+        return
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        await query.answer("No autorizado.", show_alert=True)
+        return
+    await query.answer()
+    partes = (query.data or "").split(":", 2)
+    if len(partes) < 2 or partes[0] != "elim":
+        return
+    if partes[1] != "ok" or len(partes) < 3:
+        await query.edit_message_text("Cancelado. No se eliminó nada.")
+        return
+    try:
+        with LOCK_PROCESO:
+            borrado = await asyncio.to_thread(eliminar_ticket, partes[2], obtener_ruta_activa())
+    except Exception as e:
+        logging.exception("Error al eliminar ticket")
+        await query.edit_message_text(f"❌ No pude eliminar el ticket:\n{e}")
+        return
+    if borrado is None:
+        await query.edit_message_text(f"El ticket {partes[2]} ya no existe. No se eliminó nada.")
+        return
+    await query.edit_message_text(
+        f"✅ Ticket {borrado['ticket']} eliminado (era la fila {borrado['fila']}, "
+        f"monto {borrado['monto']}, {borrado['descripcion']})."
+    )
+
+
 def main() -> None:
     telegram_token = obtener_telegram_token()
     app = ApplicationBuilder().token(telegram_token).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("excel", descargar_excel))
     app.add_handler(CommandHandler("ruta", cmd_ruta))
+    app.add_handler(CommandHandler("eliminar_ticket", cmd_eliminar_ticket))
+    app.add_handler(CallbackQueryHandler(callback_eliminar, pattern=r"^elim:"))
     app.add_handler(CommandHandler("reiniciar_excel", cmd_reiniciar_excel))
     app.add_handler(MessageHandler(filters.PHOTO, manejar_foto))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, manejar_texto))

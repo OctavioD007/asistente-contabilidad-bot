@@ -322,7 +322,8 @@ def guardar_en_excel(
                 ultima_fila = fila
                 valor_ticket = ws.cell(row=fila, column=12).value
                 if (
-                    valor_ticket is not None
+                    fila >= 3
+                    and valor_ticket is not None
                     and str(valor_ticket).strip().upper() == ticket_id.upper()
                 ):
                     fila_existente = fila
@@ -414,7 +415,7 @@ def actualizar_ticket_por_texto(
         ws = wb[nombre_hoja]
 
         filas = {}
-        for fila in range(2, ws.max_row + 1):
+        for fila in range(3, ws.max_row + 1):  # fila 2 = encabezados
             v = ws.cell(row=fila, column=12).value
             if v is not None and str(v).strip():
                 filas[str(v).strip().upper()] = fila
@@ -452,6 +453,110 @@ def actualizar_ticket_por_texto(
             "estado_ticket": ws.cell(row=fila, column=10).value,
             "ingresado_en_caja": ws.cell(row=fila, column=11).value,
         }
+
+
+def _buscar_fila_ticket(ws, ticket_id: str) -> int | None:
+    objetivo = (ticket_id or "").strip().upper()
+    if not objetivo:
+        return None
+    for fila in range(3, ws.max_row + 1):  # fila 2 = encabezados
+        v = ws.cell(row=fila, column=12).value
+        if v is not None and str(v).strip().upper() == objetivo:
+            return fila
+    return None
+
+
+def _datos_fila(ws, fila: int) -> dict:
+    fecha = ws.cell(row=fila, column=5).value
+    if hasattr(fecha, "strftime"):
+        fecha = fecha.strftime("%Y-%m-%d")
+    return {
+        "fila": fila,
+        "ticket": ws.cell(row=fila, column=12).value,
+        "fecha": fecha,
+        "tipo": ws.cell(row=fila, column=3).value,
+        "monto": ws.cell(row=fila, column=4).value,
+        "descripcion": ws.cell(row=fila, column=8).value,
+    }
+
+
+def buscar_ticket(
+    ticket_id: str,
+    ruta_excel: str | Path | None = None,
+    nombre_hoja: str = "Movimientos",
+) -> dict | None:
+    """Busca el Ticket ID en la columna L y devuelve sus datos, o None si no existe."""
+    with LOCK_EXCEL:
+        ruta_xlsx = preparar_ruta_excel(ruta_excel)
+        if not ruta_xlsx.exists():
+            raise FileNotFoundError(f"No se encontró el archivo Excel en: {ruta_xlsx}")
+        wb = openpyxl.load_workbook(ruta_xlsx, read_only=True)
+        try:
+            if nombre_hoja not in wb.sheetnames:
+                raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
+            ws = wb[nombre_hoja]
+            objetivo = (ticket_id or "").strip().upper()
+            if not objetivo:
+                return None
+            for fila, row in enumerate(ws.iter_rows(min_row=3, min_col=2, max_col=12), start=3):
+                v = row[10].value
+                if v is not None and str(v).strip().upper() == objetivo:
+                    fecha = row[3].value
+                    if hasattr(fecha, "strftime"):
+                        fecha = fecha.strftime("%Y-%m-%d")
+                    return {
+                        "fila": fila,
+                        "ticket": v,
+                        "fecha": fecha,
+                        "tipo": row[1].value,
+                        "monto": row[2].value,
+                        "descripcion": row[6].value,
+                    }
+            return None
+        finally:
+            wb.close()
+
+
+def eliminar_ticket(
+    ticket_id: str,
+    ruta_excel: str | Path | None = None,
+    nombre_hoja: str = "Movimientos",
+) -> dict | None:
+    """
+    Elimina la fila del Ticket ID (columna L) de Movimientos, sin tocar encabezados,
+    ajusta el rango de las tablas de Excel y guarda. Devuelve los datos borrados o None si no existe.
+    """
+    with LOCK_EXCEL:
+        ruta_xlsx = preparar_ruta_excel(ruta_excel)
+        if not ruta_xlsx.exists():
+            raise FileNotFoundError(f"No se encontró el archivo Excel en: {ruta_xlsx}")
+        wb = openpyxl.load_workbook(ruta_xlsx)
+        if nombre_hoja not in wb.sheetnames:
+            raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
+        ws = wb[nombre_hoja]
+
+        fila = _buscar_fila_ticket(ws, ticket_id)
+        if fila is None:
+            return None
+        borrado = _datos_fila(ws, fila)
+
+        ws.delete_rows(fila, 1)
+
+        for tabla in ws.tables.values():
+            inicio, fin = tabla.ref.split(":")
+            col_inicio = "".join(ch for ch in inicio if ch.isalpha())
+            fila_inicio = int("".join(ch for ch in inicio if ch.isdigit()))
+            col_fin = "".join(ch for ch in fin if ch.isalpha())
+            fila_fin = int("".join(ch for ch in fin if ch.isdigit()))
+            if fila_inicio < fila <= fila_fin:
+                # La tabla necesita al menos una fila de datos además del encabezado
+                nuevo_fin = max(fila_fin - 1, fila_inicio + 1)
+                tabla.ref = f"{col_inicio}{fila_inicio}:{col_fin}{nuevo_fin}"
+                if tabla.autoFilter is not None:
+                    tabla.autoFilter.ref = tabla.ref
+
+        wb.save(ruta_xlsx)
+        return borrado
 
 
 def procesar_ticket(
