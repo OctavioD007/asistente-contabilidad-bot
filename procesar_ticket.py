@@ -31,6 +31,80 @@ def obtener_api_key(api_key: str | None = None) -> str:
     return clave
 
 
+RUTA_EXCEL_DEFECTO = Path("/data/Contabilidad.xlsx")
+ARCHIVO_CONFIG = Path(os.getenv("CONFIG_BOT") or "/data/config_bot.json")
+LOCK_CONFIG = threading.Lock()
+
+
+def _ruta_excel_inicial() -> Path:
+    ruta_env = (os.getenv("RUTA_CONTABILIDAD") or "").strip()
+    return Path(ruta_env) if ruta_env else RUTA_EXCEL_DEFECTO
+
+
+def obtener_ruta_activa() -> Path:
+    """Ruta activa del Excel: la guardada por el admin en config_bot.json o, si no hay, la de entorno/defecto."""
+    with LOCK_CONFIG:
+        try:
+            datos = json.loads(ARCHIVO_CONFIG.read_text(encoding="utf-8"))
+            ruta = (datos.get("ruta_excel") or "").strip()
+            if ruta:
+                return Path(ruta)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return _ruta_excel_inicial()
+
+
+def establecer_ruta_activa(nueva_ruta: str | Path) -> Path:
+    """Cambia la ruta activa (persistente). Si el archivo no existe, lo crea desde la plantilla base."""
+    ruta = Path(str(nueva_ruta).strip())
+    if not ruta.is_absolute():
+        raise ValueError("La ruta debe ser absoluta (ej. /data/Contabilidad.xlsx).")
+    if ruta.suffix.lower() != ".xlsx":
+        raise ValueError("La ruta debe terminar en .xlsx")
+    if ruta.exists() and ruta.is_dir():
+        raise ValueError("La ruta apunta a una carpeta, no a un archivo.")
+    if not ARCHIVO_BASE_EXCEL.exists():
+        raise FileNotFoundError("No se encontró la plantilla base Contabilidad.xlsx en el repo.")
+
+    with LOCK_EXCEL:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        if not ruta.exists():
+            shutil.copy2(ARCHIVO_BASE_EXCEL, ruta)
+        else:
+            wb = openpyxl.load_workbook(ruta, read_only=True)
+            try:
+                if "Movimientos" not in wb.sheetnames:
+                    raise KeyError(f"El archivo {ruta} no tiene la hoja 'Movimientos'.")
+            finally:
+                wb.close()
+
+    with LOCK_CONFIG:
+        ARCHIVO_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ARCHIVO_CONFIG.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ruta_excel": str(ruta)}), encoding="utf-8")
+        os.replace(tmp, ARCHIVO_CONFIG)
+    return ruta
+
+
+def reemplazar_desde_plantilla(ruta_excel: str | Path | None = None) -> tuple[Path, Path | None]:
+    """Respalda el Excel activo y lo reemplaza por la plantilla base. Devuelve (ruta, ruta_respaldo)."""
+    ruta = Path(ruta_excel) if ruta_excel is not None else obtener_ruta_activa()
+    if not ARCHIVO_BASE_EXCEL.exists():
+        raise FileNotFoundError("No se encontró la plantilla base Contabilidad.xlsx en el repo.")
+
+    with LOCK_EXCEL:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        respaldo = None
+        if ruta.exists():
+            marca = datetime.now(ZONA_HORARIA).strftime("%Y%m%d_%H%M%S")
+            respaldo = ruta.with_name(f"{ruta.stem}_respaldo_{marca}{ruta.suffix}")
+            shutil.copy2(ruta, respaldo)
+        tmp = ruta.with_name(ruta.name + ".tmp")
+        shutil.copy2(ARCHIVO_BASE_EXCEL, tmp)
+        os.replace(tmp, ruta)
+    return ruta, respaldo
+
+
 def preparar_ruta_excel(ruta_excel: str | Path | None = None) -> Path:
     """Resuelve la ruta de Excel y copia la plantilla base si aún no existe."""
     if ruta_excel is not None:

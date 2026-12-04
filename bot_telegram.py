@@ -8,7 +8,13 @@ from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
 
-from procesar_ticket import actualizar_ticket_por_texto, procesar_ticket
+from procesar_ticket import (
+    actualizar_ticket_por_texto,
+    establecer_ruta_activa,
+    obtener_ruta_activa,
+    procesar_ticket,
+    reemplazar_desde_plantilla,
+)
 
 # 1. Rutas y configuración portable (funciona en local y en la nube)
 CARPETA_PROYECTO = Path(__file__).resolve().parent
@@ -19,8 +25,8 @@ CARPETA_TEMP = Path(ruta_temp_env) if ruta_temp_env else (CARPETA_PROYECTO / "ti
 CARPETA_TEMP.mkdir(parents=True, exist_ok=True)
 
 ADMIN_ID = 8958378726
-RUTA_EXCEL_ENV = (os.getenv("RUTA_CONTABILIDAD") or "").strip()
-RUTA_EXCEL = Path(RUTA_EXCEL_ENV) if RUTA_EXCEL_ENV else Path("/data/Contabilidad.xlsx")
+# La ruta del Excel ya no es fija: se lee en cada uso con obtener_ruta_activa()
+# (la puede cambiar el admin con /ruta sin reiniciar el worker).
 
 
 def obtener_telegram_token() -> str:
@@ -58,7 +64,7 @@ async def descargar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not update.message:
         return
 
-    ruta_objetivo = RUTA_EXCEL
+    ruta_objetivo = obtener_ruta_activa()
     if not ruta_objetivo.exists():
         respaldo_local = CARPETA_PROYECTO / "Contabilidad.xlsx"
         if respaldo_local.exists():
@@ -96,7 +102,7 @@ async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             resultado = await asyncio.to_thread(
                 procesar_ticket,
                 ruta_temp,
-                ruta_excel=RUTA_EXCEL,
+                ruta_excel=obtener_ruta_activa(),
                 nota_usuario=nota_usuario,
             )
 
@@ -140,7 +146,7 @@ async def manejar_texto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         with LOCK_PROCESO:
             r = await asyncio.to_thread(
-                actualizar_ticket_por_texto, update.message.text, RUTA_EXCEL
+                actualizar_ticket_por_texto, update.message.text, obtener_ruta_activa()
             )
     except Exception as e:
         logging.exception("Error al actualizar ticket por texto")
@@ -168,11 +174,61 @@ async def manejar_texto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
 
+def _es_admin(update: Update) -> bool:
+    return bool(update.effective_user and update.effective_user.id == ADMIN_ID and update.message)
+
+
+async def cmd_ruta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/ruta -> muestra la ruta activa. /ruta /data/otro.xlsx -> la cambia (solo admin)."""
+    if not _es_admin(update):
+        return
+    if not context.args:
+        await update.message.reply_text(
+            f"Ruta activa: {obtener_ruta_activa()}\n"
+            "Para cambiarla: /ruta /data/NuevoArchivo.xlsx (si no existe, se crea desde la plantilla)."
+        )
+        return
+    try:
+        with LOCK_PROCESO:
+            anterior = obtener_ruta_activa()
+            nueva = await asyncio.to_thread(establecer_ruta_activa, " ".join(context.args))
+    except Exception as e:
+        await update.message.reply_text(f"❌ No cambié la ruta:\n{e}")
+        return
+    await update.message.reply_text(f"✅ Ruta activa cambiada.\nAntes: {anterior}\nAhora: {nueva}")
+
+
+async def cmd_reiniciar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/reiniciar_excel confirmar -> respalda y reemplaza el Excel activo por la plantilla base (solo admin)."""
+    if not _es_admin(update):
+        return
+    ruta = obtener_ruta_activa()
+    if not context.args or context.args[0].lower() != "confirmar":
+        await update.message.reply_text(
+            f"Esto reemplaza {ruta} por la plantilla base vacía, tras guardar un respaldo.\n"
+            "Para continuar: /reiniciar_excel confirmar"
+        )
+        return
+    try:
+        with LOCK_PROCESO:
+            ruta, respaldo = await asyncio.to_thread(reemplazar_desde_plantilla, ruta)
+    except Exception as e:
+        logging.exception("Error al reemplazar Excel desde plantilla")
+        await update.message.reply_text(f"❌ No reemplacé el archivo:\n{e}")
+        return
+    await update.message.reply_text(
+        f"✅ {ruta} reemplazado desde la plantilla.\n"
+        f"Respaldo: {respaldo if respaldo else 'no había archivo previo'}"
+    )
+
+
 def main() -> None:
     telegram_token = obtener_telegram_token()
     app = ApplicationBuilder().token(telegram_token).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("excel", descargar_excel))
+    app.add_handler(CommandHandler("ruta", cmd_ruta))
+    app.add_handler(CommandHandler("reiniciar_excel", cmd_reiniciar_excel))
     app.add_handler(MessageHandler(filters.PHOTO, manejar_foto))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, manejar_texto))
 
