@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
 
-from procesar_ticket import procesar_ticket
+from procesar_ticket import actualizar_ticket_por_texto, procesar_ticket
 
 # 1. Rutas y configuración portable (funciona en local y en la nube)
 CARPETA_PROYECTO = Path(__file__).resolve().parent
@@ -132,12 +132,49 @@ async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 pass
 
 
+async def manejar_texto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Actualiza Estado / Ingresado en caja de un ticket existente a partir de un texto."""
+    if not update.message or not update.message.text:
+        return
+
+    try:
+        with LOCK_PROCESO:
+            r = await asyncio.to_thread(
+                actualizar_ticket_por_texto, update.message.text, RUTA_EXCEL
+            )
+    except Exception as e:
+        logging.exception("Error al actualizar ticket por texto")
+        await update.message.reply_text(f"❌ No pude actualizar el ticket:\n{e}")
+        return
+
+    est = r["estado"]
+    if est == "actualizado":
+        await update.message.reply_text(
+            f"✅ Ticket {r['ticket']} actualizado en fila {r['fila']}:\n"
+            f"• Estado: {r['estado_ticket']}\n"
+            f"• Ingresado en caja: {r['ingresado_en_caja']}"
+        )
+    elif est == "no_encontrado":
+        await update.message.reply_text(f"No encontré el ticket {r['ticket']} en Movimientos.")
+    elif est == "sin_cambios":
+        await update.message.reply_text(
+            f"Encontré {r['ticket']} (fila {r['fila']}), pero no indicaste qué cambiar. "
+            "Ej: 'pagado TCK-001', 'por pagar TCK-001', 'prestamo TCK-001' o 'caja si TCK-001'."
+        )
+    else:
+        await update.message.reply_text(
+            "Mándame una foto de ticket, o un texto con el Ticket ID y el cambio. "
+            "Ej: 'pagado TCK-001' o 'TCK-001 caja no'."
+        )
+
+
 def main() -> None:
     telegram_token = obtener_telegram_token()
     app = ApplicationBuilder().token(telegram_token).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("excel", descargar_excel))
     app.add_handler(MessageHandler(filters.PHOTO, manejar_foto))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, manejar_texto))
 
     print("Bot de Telegram corriendo. Envía una foto de ticket al bot...")
     app.run_polling()

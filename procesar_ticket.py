@@ -288,6 +288,89 @@ def guardar_en_excel(
         return fila_objetivo, accion, datos_enriquecidos
 
 
+def interpretar_cambios_texto(texto: str) -> tuple[str | None, str | None]:
+    """Devuelve (estado, caja) pedidos en el texto; None si no se mencionan."""
+    t = (texto or "").lower()
+    estado = None
+    if "prestamo" in t or "préstamo" in t:
+        estado = "Préstamo"
+    elif any(p in t for p in ("por pagar", "por cobrar", "pendiente")):
+        estado = "Por pagar"
+    elif "pagado" in t:
+        estado = "Pagado"
+
+    caja = None
+    if any(k in t for k in ("caja no", "no en caja", "sin caja")):
+        caja = "No"
+    elif any(k in t for k in ("caja si", "caja sí", "en caja", "ya en caja")):
+        caja = "Sí"
+    return estado, caja
+
+
+def actualizar_ticket_por_texto(
+    texto: str,
+    ruta_excel: str | Path | None = None,
+    nombre_hoja: str = "Movimientos",
+) -> dict:
+    """
+    Busca el Ticket ID del texto en la columna L y actualiza Estado (J) y/o
+    Ingresado en caja (K) de esa fila, sin crear filas nuevas.
+    Devuelve {"estado": "actualizado"|"sin_id"|"no_encontrado"|"sin_cambios", ...}.
+    """
+    estado_nuevo, caja_nueva = interpretar_cambios_texto(texto)
+    ticket_id = extraer_id_de_nota(texto)
+
+    with LOCK_EXCEL:
+        ruta_xlsx = preparar_ruta_excel(ruta_excel)
+        if not ruta_xlsx.exists():
+            raise FileNotFoundError(f"No se encontró el archivo Excel en: {ruta_xlsx}")
+
+        wb = openpyxl.load_workbook(ruta_xlsx)
+        if nombre_hoja not in wb.sheetnames:
+            raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
+        ws = wb[nombre_hoja]
+
+        filas = {}
+        for fila in range(2, ws.max_row + 1):
+            v = ws.cell(row=fila, column=12).value
+            if v is not None and str(v).strip():
+                filas[str(v).strip().upper()] = fila
+
+        if ticket_id is None:
+            # Último recurso: algún token del texto coincide con un ID existente
+            for token in re.findall(r"[A-Za-z0-9_-]+", texto or ""):
+                if token.upper() in filas:
+                    ticket_id = token.upper()
+                    break
+        if ticket_id is None:
+            return {"estado": "sin_id"}
+
+        fila = filas.get(ticket_id.upper())
+        if fila is None:
+            return {"estado": "no_encontrado", "ticket": ticket_id}
+        if estado_nuevo is None and caja_nueva is None:
+            return {"estado": "sin_cambios", "ticket": ticket_id, "fila": fila}
+
+        estado_final = estado_nuevo or ws.cell(row=fila, column=10).value
+        if estado_nuevo is not None:
+            ws.cell(row=fila, column=10, value=estado_nuevo)
+            if estado_nuevo != "Pagado" and caja_nueva is None:
+                caja_nueva = "No"
+        if caja_nueva is not None:
+            if caja_nueva == "Sí" and estado_final != "Pagado":
+                caja_nueva = "No"
+            ws.cell(row=fila, column=11, value=caja_nueva)
+
+        wb.save(ruta_xlsx)
+        return {
+            "estado": "actualizado",
+            "ticket": ticket_id,
+            "fila": fila,
+            "estado_ticket": ws.cell(row=fila, column=10).value,
+            "ingresado_en_caja": ws.cell(row=fila, column=11).value,
+        }
+
+
 def procesar_ticket(
     ruta_imagen: str | Path,
     ruta_excel: str | Path | None = None,
