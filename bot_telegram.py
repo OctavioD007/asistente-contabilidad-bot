@@ -46,7 +46,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
     await update.message.reply_text(
-        "¡Listo! Mándame la foto de un ticket o comprobante y lo registro en Contabilidad.xlsx."
+        "¡Listo! Mándame la foto de un ticket o comprobante y lo registro en Contabilidad.xlsx.\n"
+        "Tip: puedes agregar texto en la foto (ej. 'prestamo', 'por pagar', 'pagado TCK-123' o 'caja no')."
     )
 
 
@@ -80,6 +81,9 @@ async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     mensaje_espera = await update.message.reply_text("Procesando ticket, un momento...")
 
+    # Texto opcional escrito junto con la foto en Telegram
+    nota_usuario = (update.message.caption or "").strip()
+
     # Tomamos la foto de mayor resolución
     foto = update.message.photo[-1]
     archivo_tg = await foto.get_file()
@@ -89,20 +93,30 @@ async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     try:
         # Ejecutamos la función síncrona en un hilo separado para no bloquear el bot
         with LOCK_PROCESO:
-            resultado = await asyncio.to_thread(procesar_ticket, ruta_temp)
+            resultado = await asyncio.to_thread(
+                procesar_ticket,
+                ruta_temp,
+                ruta_excel=RUTA_EXCEL,
+                nota_usuario=nota_usuario,
+            )
 
         datos = resultado["datos"]
         fila = resultado["fila"]
+        accion = resultado.get("accion", "guardado")
 
         resumen = (
-            f"✅ Ticket guardado en fila {fila}:\n"
+            f"✅ Ticket {accion} en fila {fila}:\n"
+            f"• Ticket ID: {datos.get('ticket')}\n"
             f"• Nombre: {datos.get('nombre')}\n"
             f"• Tipo: {datos.get('tipo')}\n"
             f"• Monto: {datos.get('monto')}\n"
             f"• Fecha: {datos.get('fecha')}\n"
+            f"• Hora: {datos.get('hora')}\n"
             f"• Categoría: {datos.get('categoria')}\n"
             f"• Descripción: {datos.get('descripcion')}\n"
-            f"• Método: {datos.get('metodo')}"
+            f"• Método: {datos.get('metodo')}\n"
+            f"• Estado: {datos.get('estado')}\n"
+            f"• Ingresado en caja: {datos.get('ingresado_en_caja')}"
         )
         await mensaje_espera.edit_text(resumen)
 
