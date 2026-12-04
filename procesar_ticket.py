@@ -78,27 +78,30 @@ Reglas:
 LOCK_EXCEL = threading.Lock()
 
 
-def parsear_fecha_excel(fecha_valor):
+def parsear_fecha_excel(fecha_valor, ahora: datetime):
     """Convierte una fecha en texto a objeto date de Python para Excel."""
     fecha_texto = (str(fecha_valor) if fecha_valor is not None else "").strip()
-    if not fecha_texto:
-        return datetime.now(ZONA_HORARIA).date()
+    if not fecha_texto or fecha_texto.lower() == "null":
+        return ahora.date()
 
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
         try:
             return datetime.strptime(fecha_texto, fmt).date()
         except ValueError:
             continue
-    return datetime.now(ZONA_HORARIA).date()
+    return ahora.date()
 
 
-def obtener_hora_local() -> str:
-    """Devuelve la hora actual en zona horaria America/Mexico_City."""
-    return datetime.now(ZONA_HORARIA).strftime("%H:%M:%S")
-
-
-def normalizar_estado(estado_raw, tipo_raw, descripcion_raw) -> str:
+def normalizar_estado(estado_raw, tipo_raw, descripcion_raw, nota_usuario: str = "") -> str:
     """Normaliza el estado a: 'Pagado', 'Por pagar' o 'Préstamo'."""
+    nota = (nota_usuario or "").lower()
+    if "prestamo" in nota or "préstamo" in nota:
+        return "Préstamo"
+    if any(p in nota for p in ("por pagar", "por cobrar", "pendiente", "debe")):
+        return "Por pagar"
+    if "pagado" in nota:
+        return "Pagado"
+
     texto = f"{estado_raw or ''} {tipo_raw or ''} {descripcion_raw or ''}".lower()
     if "prestamo" in texto or "préstamo" in texto:
         return "Préstamo"
@@ -107,26 +110,49 @@ def normalizar_estado(estado_raw, tipo_raw, descripcion_raw) -> str:
     return "Pagado"
 
 
-def normalizar_ingresado_en_caja(caja_raw, estado: str, tipo_raw) -> str:
+def normalizar_ingresado_en_caja(caja_raw, estado: str, tipo_raw, nota_usuario: str = "") -> str:
     """Determina 'Sí' o 'No' para Ingresado en caja."""
+    nota = (nota_usuario or "").lower()
+    if any(k in nota for k in ("caja no", "no en caja", "sin caja")):
+        return "No"
+    if any(k in nota for k in ("caja si", "caja sí", "en caja", "ya en caja")):
+        return "Sí" if estado == "Pagado" else "No"
+
     texto_caja = (str(caja_raw) if caja_raw is not None else "").strip().lower()
     if texto_caja in ("si", "sí", "true", "1", "yes"):
         return "Sí" if estado == "Pagado" else "No"
     if texto_caja in ("no", "false", "0"):
         return "No"
 
-    # Regla por defecto: solo si está Pagado y es venta/ingreso entra en caja
     tipo = (str(tipo_raw) if tipo_raw is not None else "").strip().lower()
     if estado == "Pagado" and tipo in ("venta", "ingreso", "cobro", ""):
         return "Sí"
     return "No"
 
 
-def normalizar_ticket_id(ticket_raw, ahora: datetime) -> str:
-    """Limpia el ID del ticket o genera uno único basado en fecha y hora local."""
+def extraer_id_de_nota(nota_usuario: str) -> str | None:
+    """Busca un ID tipo TCK-... o código alfanumérico en la nota del usuario."""
+    if not nota_usuario:
+        return None
+    match_tck = re.search(r"\bTCK-[A-Z0-9_-]+\b", nota_usuario.upper())
+    if match_tck:
+        return match_tck.group(0)
+    match_id = re.search(r"\bID[:\s#-]*([A-Z0-9_-]{3,})\b", nota_usuario.upper())
+    if match_id:
+        return match_id.group(1)
+    return None
+
+
+def normalizar_ticket_id(ticket_raw, ahora: datetime, nota_usuario: str = "") -> str:
+    """Limpia el ID del ticket, toma el de la nota si aplica o genera uno único."""
     limpio = re.sub(r"\s+", "", (str(ticket_raw) if ticket_raw is not None else "").strip())
     if limpio and limpio.lower() != "null":
         return limpio.upper()
+
+    id_nota = extraer_id_de_nota(nota_usuario)
+    if id_nota:
+        return id_nota
+
     sufijo = f"{ahora.microsecond:06d}"[-4:]
     return f"TCK-{ahora.strftime('%Y%m%d%H%M%S')}-{sufijo}"
 
@@ -167,22 +193,30 @@ def guardar_en_excel(
     datos: dict,
     ruta_excel: str | Path | None = None,
     nombre_hoja: str = "Movimientos",
-) -> int:
+    nota_usuario: str = "",
+) -> tuple[int, str, dict]:
     """
     Inserta o actualiza una fila en Movimientos (columnas B=2 a L=12):
     B: Empleado | C: Tipo | D: Monto | E: Fecha | F: Hora | G: Categoria |
     H: Descripcion | I: Metodo | J: Estado | K: Ingresado en caja | L: Ticket
     """
     ahora = datetime.now(ZONA_HORARIA)
-    fecha_excel = parsear_fecha_excel(datos.get("fecha"))
+    fecha_excel = parsear_fecha_excel(datos.get("fecha"), ahora)
     hora_local = ahora.strftime("%H:%M:%S")
     estado = normalizar_estado(
-        datos.get("estado"), datos.get("tipo"), datos.get("descripcion")
+        datos.get("estado"), datos.get("tipo"), datos.get("descripcion"), nota_usuario
     )
     en_caja = normalizar_ingresado_en_caja(
-        datos.get("ingresado_en_caja"), estado, datos.get("tipo")
+        datos.get("ingresado_en_caja"), estado, datos.get("tipo"), nota_usuario
     )
-    ticket_id = normalizar_ticket_id(datos.get("ticket"), ahora)
+    ticket_id = normalizar_ticket_id(datos.get("ticket"), ahora, nota_usuario)
+
+    datos_enriquecidos = dict(datos)
+    datos_enriquecidos["fecha"] = fecha_excel.strftime("%Y-%m-%d")
+    datos_enriquecidos["hora"] = hora_local
+    datos_enriquecidos["estado"] = estado
+    datos_enriquecidos["ingresado_en_caja"] = en_caja
+    datos_enriquecidos["ticket"] = ticket_id
 
     with LOCK_EXCEL:
         ruta_xlsx = preparar_ruta_excel(ruta_excel)
@@ -195,7 +229,6 @@ def guardar_en_excel(
 
         ws = wb[nombre_hoja]
 
-        # Busca si ya existe este ID de Ticket en la columna L (12) para actualizarlo
         fila_existente = None
         ultima_fila = 1
         for fila in range(2, ws.max_row + 1):
@@ -211,14 +244,13 @@ def guardar_en_excel(
                 ):
                     fila_existente = fila
 
-        fila_objetivo = (
-            fila_existente
-            if fila_existente is not None
-            else (ultima_fila + 1 if ultima_fila >= 2 else 2)
-        )
+        if fila_existente is not None:
+            fila_objetivo = fila_existente
+            accion = "actualizado"
+        else:
+            fila_objetivo = ultima_fila + 1 if ultima_fila >= 2 else 2
+            accion = "guardado"
 
-        # B=Empleado, C=Tipo, D=Monto, E=Fecha, F=Hora, G=Categoria,
-        # H=Descripcion, I=Metodo, J=Estado, K=Ingresado en caja, L=Ticket
         if datos.get("nombre") is not None or fila_existente is None:
             ws.cell(row=fila_objetivo, column=2, value=datos.get("nombre"))
         if datos.get("tipo") is not None or fila_existente is None:
@@ -243,7 +275,6 @@ def guardar_en_excel(
         ws.cell(row=fila_objetivo, column=11, value=en_caja)
         ws.cell(row=fila_objetivo, column=12, value=ticket_id)
 
-        # Si hay una tabla de Excel en Movimientos, expandir su rango hasta fila_objetivo
         for tabla in ws.tables.values():
             inicio, fin = tabla.ref.split(":")
             col_inicio = "".join(ch for ch in inicio if ch.isalpha())
@@ -254,18 +285,27 @@ def guardar_en_excel(
                 tabla.ref = f"{col_inicio}{fila_inicio}:{col_fin}{fila_objetivo}"
 
         wb.save(ruta_xlsx)
-        return fila_objetivo
+        return fila_objetivo, accion, datos_enriquecidos
 
 
 def procesar_ticket(
     ruta_imagen: str | Path,
     ruta_excel: str | Path | None = None,
     api_key: str | None = None,
+    nota_usuario: str = "",
 ) -> dict:
     """Flujo completo para un ticket: extrae datos y los guarda/actualiza en Contabilidad.xlsx."""
-    datos = extraer_datos_ticket(ruta_imagen, api_key=api_key)
-    fila_guardada = guardar_en_excel(datos, ruta_excel=ruta_excel)
-    return {"fila": fila_guardada, "datos": datos}
+    datos_extraidos = extraer_datos_ticket(ruta_imagen, api_key=api_key)
+    fila_guardada, accion, datos_finales = guardar_en_excel(
+        datos_extraidos,
+        ruta_excel=ruta_excel,
+        nota_usuario=nota_usuario,
+    )
+    return {
+        "fila": fila_guardada,
+        "accion": accion,
+        "datos": datos_finales,
+    }
 
 
 if __name__ == "__main__":
