@@ -11,8 +11,6 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import openpyxl
-from openpyxl.utils import column_index_from_string
-from openpyxl.worksheet.table import TableColumn
 from PIL import Image, ImageEnhance
 
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
@@ -190,26 +188,6 @@ def normalizar_litros(litros_raw, nota_usuario: str = ""):
     return int(n) if n == int(n) else n
 
 
-def _asegurar_columna_litros(ws) -> None:
-    """Pone el encabezado 'Litros' en M2 y amplía las tablas hasta la columna M si terminan en L."""
-    if ws.cell(row=2, column=COL_LITROS).value in (None, ""):
-        ws.cell(row=2, column=COL_LITROS, value="Litros")
-    for tabla in ws.tables.values():
-        inicio, fin = tabla.ref.split(":")
-        col_fin = "".join(ch for ch in fin if ch.isalpha())
-        if column_index_from_string(col_fin) == COL_LITROS - 1:
-            fila_fin = int("".join(ch for ch in fin if ch.isdigit()))
-            tabla.ref = f"{inicio}:M{fila_fin}"
-            if tabla.autoFilter is not None:
-                tabla.autoFilter.ref = tabla.ref
-            if len(tabla.tableColumns) < COL_LITROS - column_index_from_string(
-                "".join(ch for ch in inicio if ch.isalpha())
-            ) + 1:
-                tabla.tableColumns.append(
-                    TableColumn(id=max(c.id for c in tabla.tableColumns) + 1, name="Litros")
-                )
-
-
 def parsear_fecha_excel(fecha_valor, ahora: datetime):
     """Convierte una fecha en texto a objeto date de Python para Excel."""
     fecha_texto = (str(fecha_valor) if fecha_valor is not None else "").strip()
@@ -362,7 +340,6 @@ def guardar_en_excel(
             raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
 
         ws = wb[nombre_hoja]
-        _asegurar_columna_litros(ws)
 
         fila_existente = None
         ultima_fila = 1
@@ -419,7 +396,7 @@ def guardar_en_excel(
             fila_inicio = int("".join(ch for ch in inicio if ch.isdigit()))
             col_fin = "".join(ch for ch in fin if ch.isalpha())
             fila_fin = int("".join(ch for ch in fin if ch.isdigit()))
-            if fila_inicio <= fila_objetivo > fila_fin:
+            if fila_objetivo > fila_fin:
                 tabla.ref = f"{col_inicio}{fila_inicio}:{col_fin}{fila_objetivo}"
 
         wb.save(ruta_xlsx)
@@ -589,7 +566,6 @@ def eliminar_ticket(
         if nombre_hoja not in wb.sheetnames:
             raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
         ws = wb[nombre_hoja]
-        _asegurar_columna_litros(ws)
 
         fila = _buscar_fila_ticket(ws, ticket_id)
         if fila is None:
