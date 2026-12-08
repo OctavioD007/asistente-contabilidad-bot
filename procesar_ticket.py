@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import openpyxl
+from openpyxl.utils import column_index_from_string
+from openpyxl.worksheet.table import TableColumn
 from PIL import Image, ImageEnhance
 
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
@@ -147,6 +149,7 @@ Reglas:
 - "estado": debe ser uno de estos valores exactos: "Pagado", "Por pagar" o "Préstamo". Si el comprobante menciona préstamo, prestado o fiado como préstamo, usa "Préstamo"; si indica que queda pendiente/por cobrar/por pagar, usa "Por pagar"; si ya está pagado o cubierto, usa "Pagado".
 - "ingresado_en_caja": debe ser "Sí" o "No". Si es un pago ya cubierto ("Pagado") y se entiende que ya entró o está en caja, usa "Sí"; si es "Préstamo", "Por pagar" o aún no ingresa a caja, usa "No".
 - "ticket": folio, número de ticket, ID o referencia visible en el comprobante. Si no tiene ID visible, usa null.
+- "litros": cantidad de litros (número decimal, por ejemplo 120.5) si el comprobante indica litros de combustible u otro líquido. Si no hay cantidad de litros o no aplica, usa null.
 
 Lectura cuidadosa de dígitos (aplica a montos, fechas y folios/IDs):
 - Ten especial cuidado al distinguir entre 4, 5 y 9. Fíjate en estos rasgos:
@@ -159,6 +162,52 @@ Lectura cuidadosa de dígitos (aplica a montos, fechas y folios/IDs):
 """
 
 LOCK_EXCEL = threading.Lock()
+
+COL_LITROS = 13  # Columna M
+LITROS_NO_APLICA = "No aplica"
+
+
+def normalizar_litros(litros_raw, nota_usuario: str = ""):
+    """Devuelve un número (litros) o 'No aplica'. Usa la nota/caption si el dato no vino."""
+    def _a_numero(v):
+        if v is None or isinstance(v, bool):
+            return None
+        if isinstance(v, (int, float)):
+            return float(v) if v > 0 else None
+        m = re.search(r"\d+(?:[.,]\d+)?", str(v))
+        if not m:
+            return None
+        n = float(m.group(0).replace(",", "."))
+        return n if n > 0 else None
+
+    n = _a_numero(litros_raw)
+    if n is None and nota_usuario:
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:litros?|lts?|l)\b", nota_usuario, re.IGNORECASE)
+        if m:
+            n = _a_numero(m.group(1))
+    if n is None:
+        return LITROS_NO_APLICA
+    return int(n) if n == int(n) else n
+
+
+def _asegurar_columna_litros(ws) -> None:
+    """Pone el encabezado 'Litros' en M2 y amplía las tablas hasta la columna M si terminan en L."""
+    if ws.cell(row=2, column=COL_LITROS).value in (None, ""):
+        ws.cell(row=2, column=COL_LITROS, value="Litros")
+    for tabla in ws.tables.values():
+        inicio, fin = tabla.ref.split(":")
+        col_fin = "".join(ch for ch in fin if ch.isalpha())
+        if column_index_from_string(col_fin) == COL_LITROS - 1:
+            fila_fin = int("".join(ch for ch in fin if ch.isdigit()))
+            tabla.ref = f"{inicio}:M{fila_fin}"
+            if tabla.autoFilter is not None:
+                tabla.autoFilter.ref = tabla.ref
+            if len(tabla.tableColumns) < COL_LITROS - column_index_from_string(
+                "".join(ch for ch in inicio if ch.isalpha())
+            ) + 1:
+                tabla.tableColumns.append(
+                    TableColumn(id=max(c.id for c in tabla.tableColumns) + 1, name="Litros")
+                )
 
 
 def parsear_fecha_excel(fecha_valor, ahora: datetime):
@@ -279,9 +328,9 @@ def guardar_en_excel(
     nota_usuario: str = "",
 ) -> tuple[int, str, dict]:
     """
-    Inserta o actualiza una fila en Movimientos (columnas B=2 a L=12):
+    Inserta o actualiza una fila en Movimientos (columnas B=2 a M=13):
     B: Empleado | C: Tipo | D: Monto | E: Fecha | F: Hora | G: Categoria |
-    H: Descripcion | I: Metodo | J: Estado | K: Ingresado en caja | L: Ticket
+    H: Descripcion | I: Metodo | J: Estado | K: Ingresado en caja | L: Ticket | M: Litros (número o 'No aplica')
     """
     ahora = datetime.now(ZONA_HORARIA)
     fecha_excel = parsear_fecha_excel(datos.get("fecha"), ahora)
@@ -293,6 +342,7 @@ def guardar_en_excel(
         datos.get("ingresado_en_caja"), estado, datos.get("tipo"), nota_usuario
     )
     ticket_id = normalizar_ticket_id(datos.get("ticket"), ahora, nota_usuario)
+    litros = normalizar_litros(datos.get("litros"), nota_usuario)
 
     datos_enriquecidos = dict(datos)
     datos_enriquecidos["fecha"] = fecha_excel.strftime("%Y-%m-%d")
@@ -300,6 +350,7 @@ def guardar_en_excel(
     datos_enriquecidos["estado"] = estado
     datos_enriquecidos["ingresado_en_caja"] = en_caja
     datos_enriquecidos["ticket"] = ticket_id
+    datos_enriquecidos["litros"] = litros
 
     with LOCK_EXCEL:
         ruta_xlsx = preparar_ruta_excel(ruta_excel)
@@ -311,13 +362,14 @@ def guardar_en_excel(
             raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
 
         ws = wb[nombre_hoja]
+        _asegurar_columna_litros(ws)
 
         fila_existente = None
         ultima_fila = 1
         for fila in range(2, ws.max_row + 1):
             if any(
                 ws.cell(row=fila, column=col).value is not None
-                for col in range(2, 13)
+                for col in range(2, COL_LITROS + 1)
             ):
                 ultima_fila = fila
                 valor_ticket = ws.cell(row=fila, column=12).value
@@ -358,6 +410,8 @@ def guardar_en_excel(
         ws.cell(row=fila_objetivo, column=10, value=estado)
         ws.cell(row=fila_objetivo, column=11, value=en_caja)
         ws.cell(row=fila_objetivo, column=12, value=ticket_id)
+        if litros != LITROS_NO_APLICA or fila_existente is None:
+            ws.cell(row=fila_objetivo, column=COL_LITROS, value=litros)
 
         for tabla in ws.tables.values():
             inicio, fin = tabla.ref.split(":")
@@ -365,7 +419,7 @@ def guardar_en_excel(
             fila_inicio = int("".join(ch for ch in inicio if ch.isdigit()))
             col_fin = "".join(ch for ch in fin if ch.isalpha())
             fila_fin = int("".join(ch for ch in fin if ch.isdigit()))
-            if fila_objetivo > fila_fin:
+            if fila_inicio <= fila_objetivo > fila_fin:
                 tabla.ref = f"{col_inicio}{fila_inicio}:{col_fin}{fila_objetivo}"
 
         wb.save(ruta_xlsx)
@@ -477,6 +531,7 @@ def _datos_fila(ws, fila: int) -> dict:
         "tipo": ws.cell(row=fila, column=3).value,
         "monto": ws.cell(row=fila, column=4).value,
         "descripcion": ws.cell(row=fila, column=8).value,
+        "litros": ws.cell(row=fila, column=COL_LITROS).value,
     }
 
 
@@ -534,6 +589,7 @@ def eliminar_ticket(
         if nombre_hoja not in wb.sheetnames:
             raise KeyError(f"No se encontró la hoja '{nombre_hoja}' en el archivo.")
         ws = wb[nombre_hoja]
+        _asegurar_columna_litros(ws)
 
         fila = _buscar_fila_ticket(ws, ticket_id)
         if fila is None:
