@@ -131,7 +131,8 @@ async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             f"• Descripción: {datos.get('descripcion')}\n"
             f"• Método: {datos.get('metodo')}\n"
             f"• Estado: {datos.get('estado')}\n"
-            f"• Ingresado en caja: {datos.get('ingresado_en_caja')}"
+            f"• Ingresado en caja: {datos.get('ingresado_en_caja')}\n"
+            f"• Litros: {datos.get('litros')}"
         )
         await mensaje_espera.edit_text(resumen)
 
