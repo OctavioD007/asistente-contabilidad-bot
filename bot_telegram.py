@@ -33,7 +33,8 @@ ruta_temp_env = (os.getenv("CARPETA_TEMP") or "").strip()
 CARPETA_TEMP = Path(ruta_temp_env) if ruta_temp_env else (CARPETA_PROYECTO / "tickets_temp")
 CARPETA_TEMP.mkdir(parents=True, exist_ok=True)
 
-ADMIN_ID = 8958378726
+# Se puede sobrescribir con la variable de entorno ADMIN_ID; solo el admin puede escribir/administrar.
+ADMIN_ID = int((os.getenv("ADMIN_ID") or "8958378726").strip())
 # La ruta del Excel ya no es fija: se lee en cada uso con obtener_ruta_activa()
 # (la puede cambiar el admin con /ruta sin reiniciar el worker).
 
@@ -67,9 +68,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def descargar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Envía el archivo Contabilidad.xlsx al usuario autorizado."""
-    if not update.effective_user or update.effective_user.id != ADMIN_ID:
-        return
+    """Envía el archivo Contabilidad.xlsx a cualquier usuario (solo lectura)."""
     if not update.message:
         return
 
@@ -92,6 +91,9 @@ async def descargar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.photo:
+        return
+    if not _es_admin(update):
+        await update.message.reply_text("Solo el administrador puede registrar tickets. Puedes consultar el Excel con /excel.")
         return
 
     mensaje_espera = await update.message.reply_text("Procesando ticket, un momento...")
@@ -151,6 +153,9 @@ async def manejar_foto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def manejar_texto(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Actualiza Estado / Ingresado en caja de un ticket existente a partir de un texto."""
     if not update.message or not update.message.text:
+        return
+    if not _es_admin(update):
+        await update.message.reply_text("Solo el administrador puede modificar tickets. Puedes consultar el Excel con /excel.")
         return
 
     # Segundo paso de /eliminar_ticket sin ID: el siguiente texto del admin es el ID
