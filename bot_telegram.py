@@ -67,9 +67,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def descargar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Envía el archivo Contabilidad.xlsx al usuario autorizado."""
-    if not update.effective_user or update.effective_user.id != ADMIN_ID:
-        return
+    """Envía el archivo Contabilidad.xlsx a cualquier usuario (solo lectura)."""
     if not update.message:
         return
 

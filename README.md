@@ -38,7 +38,7 @@ Configura estas variables en tu servicio de Railway (pestaña **Variables**):
 - Mantén la hoja `Movimientos` y las hojas de resumen o control (como `Día`, `Semana` o `Mes`) con la estructura esperada por la plantilla.
 
 ## Comandos principales
-- `/excel`: Descarga el archivo Excel activo.
+- `/excel` *(cualquier usuario, solo lectura)*: Descarga el archivo Excel activo.
 - `/ruta` *(solo `ADMIN_ID`)*: Muestra la ruta activa o permite cambiarla (`/ruta /data/OtroArchivo.xlsx`).
 - `/reiniciar_excel confirmar` *(solo `ADMIN_ID`)*: Crea un respaldo del archivo actual en `/data` y restablece/aplica la plantilla.
 - `/eliminar_ticket` *(solo `ADMIN_ID`)*: Busca un ticket por ID, muestra sus datos y pide confirmación antes de borrar la fila y ajustar la tabla.
